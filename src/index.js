@@ -45,7 +45,7 @@ const QUALITY_ARG = z
   .optional()
   .describe(
     'Render quality. "low" is fast and cheap for drafts, "high" is for final output. ' +
-      '"xhigh"/"max" exist only on OpenRouter\'s gpt-image-2.5 (mapped to "high" elsewhere). ' +
+      '"xhigh"/"max" exist only on OpenRouter\'s gpt-image-2.5 and newer (mapped to "high" on OpenAI). ' +
       'Defaults to the model default ("auto").'
   );
 
@@ -190,13 +190,33 @@ function describeOpenRouterModel(m) {
 }
 
 /** list_image_models for OpenRouter: only image-output models, gpt-image family first. */
-async function openRouterModelList({ search, editable } = {}) {
+async function openRouterModelList({ search, editable, picker } = {}) {
   const all = await openrouter.imageModels();
   const chain = await openrouter.defaultChain();
   const needle = search?.trim().toLowerCase();
   const keep = (m) =>
     (!needle || m.id.toLowerCase().includes(needle) || m.name?.toLowerCase().includes(needle)) &&
     (!editable || m.supported_parameters?.input_references);
+
+  if (picker) {
+    const lines = [`Default: ${chain[0]}`, "Newest models per provider (release date on OpenRouter, output price; ranges run from lowest to highest size/quality):"];
+    const groups = openrouter.pickerModels(all.filter(keep));
+    await Promise.all([...groups.values()].flat().map((m) => openrouter.modelPrice(m.id)));
+    for (const [name, models] of groups) {
+      lines.push(`\n${name}`);
+      for (const m of models) {
+        const sp = m.supported_parameters || {};
+        const can = [
+          sp.input_references && "edit",
+          sp.background?.values?.includes("transparent") && "transparent",
+          sp.resolution?.values?.includes("4K") && "4K",
+        ].filter(Boolean);
+        const date = m.created ? new Date(m.created * 1000).toISOString().slice(0, 10) : "?";
+        lines.push(`- ${m.id} (${date})${can.length ? ` - ${can.join(", ")}` : ""} - ${await openrouter.modelPrice(m.id)}`);
+      }
+    }
+    return lines.join("\n");
+  }
 
   const gpt = openrouter.rankGptImage(all).filter(keep);
   const gptIds = new Set(gpt.map((m) => m.id));
@@ -393,13 +413,17 @@ server.registerTool(
       "Call this when you are unsure whether a model is available, when a " +
       "generation failed with a model error, or when the user asks what is possible." +
       (PROVIDER === "openrouter"
-        ? " On OpenRouter this lists only image-output models; narrow it with `search` and `editable`."
+        ? " On OpenRouter this lists only image-output models; narrow it with `search` and `editable`, or pass `picker: true` for a short list to let the user choose a model."
         : ""),
     inputSchema: {
       search: z
         .string()
         .optional()
         .describe('OpenRouter only: keep models whose id or name contains this, e.g. "gpt-image", "flux", "gemini".'),
+      picker: z
+        .boolean()
+        .optional()
+        .describe("OpenRouter only: short list with just the newest models of each provider, for offering a choice."),
       editable: z
         .boolean()
         .optional()

@@ -163,7 +163,8 @@ OPENROUTER_API_KEY=sk-or-...
   `GET /images/models`.
 - Only image-output models are accepted. Bare ids (`gpt-image-2`) and unique
   suffixes (`flux.2-pro`) are resolved to full OpenRouter ids.
-- `list_image_models` takes `search` and `editable` to narrow the ~60 models.
+- `list_image_models` takes `search` and `editable` to narrow the list, and
+  `picker` for just the newest models of each provider. The list is refetched hourly.
 - Params are filtered per model by its `supported_parameters`; `WIDTHxHEIGHT`
   becomes the nearest `aspect_ratio` (+ `resolution` where offered). Every change
   is reported in the tool result as `Adjusted: …`.

@@ -52,9 +52,18 @@ async function request(path, { method = "POST", json } = {}) {
 /* ------------------------------------------------------------ model catalog */
 
 let catalog;
+let catalogAt = 0;
 
-/** Every image-output model on OpenRouter. Fetched once per server run. */
+/** Refetch after an hour, so new models show up without restarting the server. */
+const CATALOG_TTL_MS = 60 * 60 * 1000;
+
+/** Every image-output model on OpenRouter. Cached for CATALOG_TTL_MS. */
 export async function imageModels() {
+  if (Date.now() - catalogAt > CATALOG_TTL_MS) {
+    catalog = undefined;
+    prices.clear();
+    catalogAt = Date.now();
+  }
   catalog ??= request("/images/models", { method: "GET" })
     .then((res) => res.data || [])
     .catch((err) => {
@@ -76,6 +85,65 @@ export function rankGptImage(models) {
       (a, b) =>
         version(b) - version(a) || isMini(a) - isMini(b) || (b.created || 0) - (a.created || 0)
     );
+}
+
+/**
+ * Short list to choose from: the newest `perProvider` models of each provider,
+ * providers with the most recent release first. Models without any size control
+ * are single-purpose tools (background removal, panoramas) and are left out.
+ */
+export function pickerModels(models, perProvider = 3) {
+  const groups = new Map();
+  const newestFirst = [...models].sort((a, b) => (b.created || 0) - (a.created || 0));
+  for (const m of newestFirst) {
+    const sp = m.supported_parameters || {};
+    if (!sp.aspect_ratio && !sp.resolution && !sp.size) continue;
+    const name = m.id.split("/")[0];
+    if (!groups.has(name)) groups.set(name, []);
+    if (groups.get(name).length < perProvider) groups.get(name).push(m);
+  }
+  return groups;
+}
+
+const prices = new Map();
+
+/**
+ * Rough output tokens per image, for models billed by token. Measured or typical
+ * values of earlier models, not published ones: results are marked as estimates.
+ */
+const tokensPerImage = (id) => (id.startsWith("openai/") ? [160, 4200] : [1100, 1100]);
+
+const usd = (n) => `$${n < 0.1 ? Number(n.toFixed(4)) : n.toFixed(2)}`;
+const range = (lo, hi) => (usd(lo) === usd(hi) ? usd(lo) : `${usd(lo)}-${usd(hi)}`);
+
+/** Output price per image as text, from the first provider's price list. */
+async function fetchPrice(id) {
+  const res = await request(`/images/models/${id}/endpoints`, { method: "GET" });
+  const out = (res.endpoints?.[0]?.pricing || []).filter((p) => p.billable === "output_image");
+  if (!out.length) return "price unknown";
+  const costs = out.map((p) => Number(p.cost_usd));
+  const [lo, hi] = [Math.min(...costs), Math.max(...costs)];
+  const unit = out[0].unit;
+  if (unit === "image") return `${range(lo, hi)} per image`;
+  if (unit === "token") {
+    const [few, many] = tokensPerImage(id);
+    return `ESTIMATE ${range(lo * few, hi * many)} per image (billed by token)`;
+  }
+  return `${range(lo, hi)} per ${unit}`;
+}
+
+/** Cached with the catalog. A failed lookup never breaks the list. */
+export function modelPrice(id) {
+  if (!prices.has(id)) {
+    prices.set(
+      id,
+      fetchPrice(id).catch(() => {
+        prices.delete(id);
+        return "price unknown";
+      })
+    );
+  }
+  return prices.get(id);
 }
 
 /**
